@@ -1,0 +1,134 @@
+// Власник акаунта керує лише явно переліченими документами свого UID.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function text(value, max) { return value is string && value.size() <= max; }
+    function label(value) { return text(value, 160) && value.size() > 0; }
+    function key(value) {
+      return value is string && value.matches('^[a-zA-Z0-9_-]{1,120}$');
+    }
+    function quantity(value) {
+      return value is number && value >= 0 && value <= 1000000000000000;
+    }
+    function optionalTime(value) { return value == null || value is timestamp; }
+    function dates(d) { return d.createdAt is timestamp && d.updatedAt is timestamp; }
+    function url(value) {
+      return value == null || (text(value, 4096) && value.matches('^https?://.+$'));
+    }
+    function photoPath(value, prefix) {
+      return value == null || (text(value, 512) &&
+          value.matches('^' + prefix + '[a-zA-Z0-9_-]{1,120}$'));
+    }
+    function revision(d) { return d.get('revision', 0) is int && d.get('revision', 0) >= 0; }
+
+    match /users/{uid} {
+      function profile(d) {
+        return d.keys().hasOnly(['uid','name','email','photoUrl','photoStoragePath',
+            'reminderSettings','createdAt','updatedAt']) &&
+          d.uid == uid && text(d.name, 160) && text(d.email, 320) &&
+          url(d.photoUrl) && photoPath(d.photoStoragePath, 'users/' + uid + '/profile/') &&
+          (d.photoStoragePath == null || d.photoUrl != null) &&
+          d.reminderSettings is map && d.reminderSettings.keys().hasOnly(['expiration','lowStock']) &&
+          d.reminderSettings.expiration is bool && d.reminderSettings.lowStock is bool && dates(d);
+      }
+      allow get: if owner(uid);
+      allow create: if owner(uid) && profile(request.resource.data);
+      allow update: if owner(uid) && profile(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+
+      match /pantries/{id} {
+        function pantry(d) {
+          return d.keys().hasOnly(['id','name','description','createdAt','updatedAt','revision','deleting']) &&
+            d.id == id && label(d.name) && text(d.description, 4000) && dates(d) && revision(d) &&
+            d.get('deleting', false) is bool;
+        }
+        allow read, delete: if owner(uid);
+        allow create: if owner(uid) && pantry(request.resource.data);
+        allow update: if owner(uid) && pantry(request.resource.data) &&
+            request.resource.data.createdAt == resource.data.createdAt &&
+            (!resource.data.get('deleting', false) || request.resource.data.get('deleting', false));
+      }
+
+      match /categories/{id} {
+        function category(d) {
+          return d.keys().hasOnly(['id','name','createdAt','updatedAt','revision']) &&
+            d.id == id && label(d.name) && dates(d) && revision(d);
+        }
+        allow read, delete: if owner(uid);
+        allow create: if owner(uid) && category(request.resource.data);
+        allow update: if owner(uid) && category(request.resource.data) &&
+            request.resource.data.createdAt == resource.data.createdAt;
+      }
+
+      match /stock_items/{id} {
+        function stock(d) {
+          return d.keys().hasOnly(['id','pantryId','categoryId','name','brand','quantity','unit',
+             'minimumQuantity','expirationDate','notes','photoUrl','photoStoragePath',
+             'createdAt','updatedAt','shopping']) &&
+            d.id == id && key(d.pantryId) && key(d.categoryId) && label(d.name) &&
+            text(d.brand, 160) && label(d.unit) && text(d.notes, 4000) &&
+            quantity(d.quantity) && quantity(d.minimumQuantity) && optionalTime(d.expirationDate) &&
+            url(d.photoUrl) && photoPath(d.photoStoragePath, 'users/' + uid + '/stock_items/' + id + '/') &&
+            (d.photoUrl == null) == (d.photoStoragePath == null) &&
+            d.get('shopping', false) is bool && dates(d);
+        }
+        function pantryChanged(d) {
+          let target = /databases/$(database)/documents/users/$(uid)/pantries/$(d.pantryId);
+          return !getAfter(target).data.get('deleting', false) &&
+            getAfter(target).data.get('revision', 0) > get(target).data.get('revision', 0);
+        }
+        function categoryChanged(d) {
+          let target = /databases/$(database)/documents/users/$(uid)/categories/$(d.categoryId);
+          return getAfter(target).data.get('revision', 0) > get(target).data.get('revision', 0);
+        }
+        allow read, delete: if owner(uid);
+        allow create: if owner(uid) && key(id) && stock(request.resource.data) &&
+          pantryChanged(request.resource.data) && categoryChanged(request.resource.data);
+        allow update: if owner(uid) && key(id) && stock(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          (request.resource.data.pantryId == resource.data.pantryId || pantryChanged(request.resource.data)) &&
+          (request.resource.data.categoryId == resource.data.categoryId || categoryChanged(request.resource.data));
+      }
+
+      match /reminders/{id} {
+        function reminder(d) {
+          return d.keys().hasOnly(['id','stockItemId','type','status','scheduledAt','createdAt','updatedAt']) &&
+            key(d.stockItemId) && d.type in ['expiring','expired','lowStock'] &&
+            d.id == id && id == d.stockItemId + '_' + d.type && d.status == 'active' &&
+            d.scheduledAt is timestamp && dates(d) &&
+            existsAfter(/databases/$(database)/documents/users/$(uid)/stock_items/$(d.stockItemId));
+        }
+        allow read, delete: if owner(uid);
+        allow create: if owner(uid) && reminder(request.resource.data);
+        allow update: if owner(uid) && reminder(request.resource.data) &&
+            request.resource.data.createdAt == resource.data.createdAt;
+      }
+
+      match /media/{id} {
+        function media(d) {
+          return d.keys().hasOnly(['id','fileName','contentType','size','downloadUrl','storagePath',
+             'entityType','entityId','uploadedAt','pendingDelete']) &&
+            d.id == id && key(id) && label(d.fileName) && d.size is int && d.size > 0 &&
+            d.size <= 5 * 1024 * 1024 && d.uploadedAt is timestamp &&
+            d.contentType in ['image/jpeg','image/png','image/webp'] &&
+            d.pendingDelete is bool &&
+            ((d.pendingDelete && d.downloadUrl == '') ||
+               (d.downloadUrl != null && url(d.downloadUrl))) &&
+            ((d.entityType == 'profile' && d.entityId == uid &&
+                d.storagePath == 'users/' + uid + '/profile/' + id) ||
+             (d.entityType == 'stock' && key(d.entityId) &&
+                d.storagePath == 'users/' + uid + '/stock_items/' + d.entityId + '/' + id));
+        }
+        allow read, delete: if owner(uid);
+        allow create: if owner(uid) && media(request.resource.data);
+        allow update: if owner(uid) && media(request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendingDelete']) &&
+          request.resource.data.pendingDelete == true;
+      }
+    }
+  }
+}
+

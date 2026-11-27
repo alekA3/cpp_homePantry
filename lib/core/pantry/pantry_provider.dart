@@ -1,7 +1,11 @@
+// Реактивний стан запасів. Явно передане локальне сховище читає формат №5.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../cloud/cloud_models.dart';
+import '../cloud/cloud_repositories.dart';
 import 'pantry_models.dart';
 import 'pantry_storage.dart';
 
@@ -10,27 +14,134 @@ enum StockFilter { all, expiring, expired, lowStock }
 enum StockSort { name, expiration, quantity }
 
 class PantryProvider extends ChangeNotifier {
-  PantryProvider({PantryStorage? storage})
-    : _storage = storage ?? PantryStorage() {
+  PantryProvider({required PantryStorage storage}) : this._local(storage);
+
+  PantryProvider._local(this._storage)
+    : _cloudPantries = null,
+      _cloudCategories = null,
+      _cloudItems = null {
+    _pantries = _createDemoPantries();
+    _categories = _createDemoCategories();
+    _items = _createDemoItems(_pantries);
     initialized = _initialize();
   }
 
-  final PantryStorage _storage;
-  late final Future<void> initialized;
-  late List<Pantry> _pantries = _createDemoPantries();
-  late List<PantryCategory> _categories = _createDemoCategories();
-  late List<StockItem> _items = _createDemoItems(_pantries);
+  PantryProvider.cloud({
+    required PantryRepository pantries,
+    required CategoryRepository categories,
+    required StockItemRepository items,
+  }) : _storage = null,
+       _cloudPantries = pantries,
+       _cloudCategories = categories,
+       _cloudItems = items {
+    initialized = load();
+    // Після зміни дня терміни придатності треба перерахувати навіть без змін у базі.
+    _calendarTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      final today = _today();
+      if (_day != today) {
+        _day = today;
+        notifyListeners();
+      }
+    });
+  }
+
+  final PantryStorage? _storage;
+  final PantryRepository? _cloudPantries;
+  final CategoryRepository? _cloudCategories;
+  final StockItemRepository? _cloudItems;
+  final _subscriptions = <StreamSubscription<dynamic>>[];
+  final _errors = <String, Object>{};
+  final _loaded = <String>{};
+  Timer? _calendarTimer;
+  DateTime _day = _today();
+  bool _disposed = false;
+  int _loadGeneration = 0;
+  late Future<void> initialized;
+  List<Pantry> _pantries = [];
+  List<PantryCategory> _categories = [];
+  List<StockItem> _items = [];
   String? _storageError;
   int _nextId = 1;
 
   List<Pantry> get pantries => List.unmodifiable(_pantries);
   List<PantryCategory> get categories => List.unmodifiable(_categories);
   List<StockItem> get items => List.unmodifiable(_items);
-  String? get storageError => _storageError;
+  String? get storageError => _errors.isEmpty
+      ? _storageError
+      : 'Не вдалося завантажити дані: ${_errors.keys.join(', ')}.';
+  bool get isLoading => _cloudItems != null && _loaded.length < 3;
+  bool get isReady => !isLoading && _errors.isEmpty;
+
+  // Кожна підписка має окремий стан. Повтор після збою перечитує всі списки.
+  Future<void> load() async {
+    final items = _cloudItems;
+    if (items == null || _disposed) return;
+    final generation = ++_loadGeneration;
+    final existing = [..._subscriptions];
+    _subscriptions.clear();
+    _errors.clear();
+    _loaded.clear();
+    if (existing.isNotEmpty) notifyListeners();
+    await Future.wait(existing.map((subscription) => subscription.cancel()));
+    // Поки скасовували старі підписки, міг початися новий виклик load().
+    if (_disposed || generation != _loadGeneration) return;
+
+    Future<void> subscribe<T>(
+      String label,
+      Stream<List<T>> source,
+      void Function(List<T>) set,
+    ) {
+      final first = Completer<void>();
+      _subscriptions.add(
+        source.listen(
+          (values) {
+            set(values);
+            _loaded.add(label);
+            _errors.remove(label);
+            if (!first.isCompleted) first.complete();
+            notifyListeners();
+          },
+          onError: (Object error) {
+            _errors[label] = error;
+            if (!first.isCompleted) first.complete();
+            notifyListeners();
+          },
+          onDone: () {
+            if (!first.isCompleted) first.complete();
+          },
+        ),
+      );
+      return first.future;
+    }
+
+    await Future.wait([
+      subscribe(
+        'комори',
+        _cloudPantries!.watch(),
+        (values) => _pantries = values,
+      ),
+      subscribe(
+        'категорії',
+        _cloudCategories!.watch(),
+        (values) => _categories = values,
+      ),
+      subscribe('запаси', items.watch(), (values) => _items = values),
+    ]);
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _calendarTimer?.cancel();
+    for (final subscription in _subscriptions) {
+      unawaited(subscription.cancel());
+    }
+    super.dispose();
+  }
 
   Future<void> _initialize() async {
     try {
-      final saved = await _storage.read();
+      final saved = await _storage!.read();
       if (saved != null) {
         final data = jsonDecode(saved) as Map<String, Object?>;
         final loadedPantries = (data['pantries']! as List<Object?>)
@@ -55,7 +166,7 @@ class PantryProvider extends ChangeNotifier {
     } catch (error) {
       _storageError = 'Не вдалося завантажити локальні дані: $error';
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> _persist(
@@ -68,7 +179,7 @@ class PantryProvider extends ChangeNotifier {
       'categories': categories.map((category) => category.toJson()).toList(),
       'items': items.map((item) => item.toJson()).toList(),
     });
-    await _storage.write(data);
+    await _storage!.write(data);
   }
 
   Future<void> _commit({
@@ -148,12 +259,19 @@ class PantryProvider extends ChangeNotifier {
     required String name,
     required String description,
   }) async {
+    if (name.trim().isEmpty) throw ArgumentError('Введіть назву комори.');
+    final cloud = _cloudPantries;
     final pantry = Pantry(
-      id: id ?? _id('pantry'),
+      id: id ?? cloud?.newId() ?? _id('pantry'),
       name: name.trim(),
       description: description.trim(),
-      createdAt: id == null ? DateTime.now() : pantryById(id).createdAt,
+      createdAt:
+          _pantries.where((value) => value.id == id).firstOrNull?.createdAt ??
+          DateTime.now(),
     );
+    if (cloud != null) {
+      return id == null ? cloud.create(pantry) : cloud.update(pantry);
+    }
     final updated = [..._pantries];
     final existingIndex = updated.indexWhere((value) => value.id == pantry.id);
     if (existingIndex < 0) {
@@ -165,6 +283,8 @@ class PantryProvider extends ChangeNotifier {
   }
 
   Future<void> deletePantry(String id) async {
+    final cloud = _cloudPantries;
+    if (cloud != null) return cloud.delete(id);
     if (_pantries.length == 1) {
       throw StateError('У застосунку має залишитися хоча б одна комора.');
     }
@@ -174,10 +294,15 @@ class PantryProvider extends ChangeNotifier {
   }
 
   Future<void> saveCategory({String? id, required String name}) async {
+    if (name.trim().isEmpty) throw ArgumentError('Введіть назву категорії.');
+    final cloud = _cloudCategories;
     final category = PantryCategory(
-      id: id ?? _id('category'),
+      id: id ?? cloud?.newId() ?? _id('category'),
       name: name.trim(),
     );
+    if (cloud != null) {
+      return id == null ? cloud.create(category) : cloud.update(category);
+    }
     final updated = [..._categories];
     final index = updated.indexWhere((value) => value.id == category.id);
     if (index < 0) {
@@ -189,6 +314,8 @@ class PantryProvider extends ChangeNotifier {
   }
 
   Future<void> deleteCategory(String id) async {
+    final cloud = _cloudCategories;
+    if (cloud != null) return cloud.delete(id);
     if (_items.any((item) => item.categoryId == id)) {
       throw StateError('Спершу перемістіть запаси з цієї категорії.');
     }
@@ -200,6 +327,10 @@ class PantryProvider extends ChangeNotifier {
 
   Future<void> saveItem({
     String? id,
+    String? newId,
+    double? originalQuantity,
+    MediaFile? photo,
+    bool removePhoto = false,
     required String pantryId,
     required String name,
     required String categoryId,
@@ -210,10 +341,21 @@ class PantryProvider extends ChangeNotifier {
     required DateTime? expirationDate,
     required String notes,
   }) async {
-    final existing = id == null ? null : itemById(id);
+    if (name.trim().isEmpty ||
+        unit.trim().isEmpty ||
+        pantryId.isEmpty ||
+        categoryId.isEmpty ||
+        !quantity.isFinite ||
+        !minimumQuantity.isFinite ||
+        quantity < 0 ||
+        minimumQuantity < 0) {
+      throw ArgumentError('Перевірте обов’язкові поля та кількості.');
+    }
+    final cloud = _cloudItems;
+    final existing = _items.where((value) => value.id == id).firstOrNull;
     final now = DateTime.now();
     final item = StockItem(
-      id: id ?? _id('stock'),
+      id: id ?? newId ?? newItemId(),
       pantryId: pantryId,
       name: name.trim(),
       categoryId: categoryId,
@@ -226,6 +368,15 @@ class PantryProvider extends ChangeNotifier {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     );
+    if (cloud != null) {
+      return cloud.save(
+        item,
+        creating: id == null,
+        originalQuantity: originalQuantity,
+        photo: photo,
+        removePhoto: removePhoto,
+      );
+    }
     final updated = [..._items];
     final index = updated.indexWhere((value) => value.id == item.id);
     if (index < 0) {
@@ -237,9 +388,11 @@ class PantryProvider extends ChangeNotifier {
   }
 
   Future<void> changeQuantity(String id, double delta) async {
+    final cloud = _cloudItems;
+    if (cloud != null) return cloud.changeQuantity(id, delta);
     final existing = itemById(id);
     final quantity = existing.quantity + delta;
-    if (quantity < 0) {
+    if (!quantity.isFinite || quantity < 0) {
       throw StateError('Кількість не може бути меншою за нуль.');
     }
     final updatedItem = StockItem(
@@ -262,12 +415,27 @@ class PantryProvider extends ChangeNotifier {
   }
 
   Future<void> deleteItem(String id) async {
+    final cloud = _cloudItems;
+    if (cloud != null) return cloud.delete(id);
     final items = _items.where((item) => item.id != id).toList();
     await _commit(pantries: _pantries, categories: _categories, items: items);
   }
 
+  String newItemId() => _cloudItems?.newId() ?? _id('stock');
+
+  bool get usesCloud => _cloudItems != null;
+
+  Future<void> setShopping(String id, bool selected) async {
+    await _cloudItems?.setShopping(id, selected);
+  }
+
   String _id(String prefix) =>
       '$prefix-${DateTime.now().microsecondsSinceEpoch}-${_nextId++}';
+
+  static DateTime _today() {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
+  }
 
   static List<Pantry> _createDemoPantries() {
     final now = DateTime.now();

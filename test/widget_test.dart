@@ -1,3 +1,4 @@
+// Віджетні тести авторизації та профілю з тестовим сховищем.
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -5,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:home_pantry/core/auth/auth_repository.dart';
 import 'package:home_pantry/main.dart';
+import 'package:home_pantry/core/pantry/pantry_provider.dart';
+import 'package:home_pantry/core/pantry/pantry_storage.dart';
 
 void main() {
   late _FakeAuthRepository repository;
@@ -22,7 +25,12 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(1000, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(PantryApp(repository: repository));
+    await tester.pumpWidget(
+      PantryApp(
+        repository: repository,
+        pantryFactory: () => PantryProvider(storage: PantryStorage()),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Немає акаунта? Зареєструватися'));
     await tester.pumpAndSettle();
@@ -66,7 +74,12 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(1000, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(PantryApp(repository: repository));
+    await tester.pumpWidget(
+      PantryApp(
+        repository: repository,
+        pantryFactory: () => PantryProvider(storage: PantryStorage()),
+      ),
+    );
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Немає акаунта? Зареєструватися'));
@@ -90,22 +103,9 @@ void main() {
     await tester.tap(find.text('РЕДАГУВАТИ'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField).at(0), "Марія O'Neil");
-    await tester.enterText(
-      find.byType(TextFormField).at(2),
-      'http://example.com/avatar.png',
-    );
-    await tester.tap(find.text('ЗБЕРЕГТИ'));
-    await tester.pumpAndSettle();
-    expect(find.text('Введіть коректне HTTPS-посилання.'), findsOneWidget);
-
-    await tester.enterText(
-      find.byType(TextFormField).at(2),
-      'https://example.com/avatar.png',
-    );
     await tester.tap(find.text('ЗБЕРЕГТИ'));
     await tester.pumpAndSettle();
     expect(repository.currentUser?.displayName, "Марія O'Neil");
-    expect(repository.currentUser?.photoUrl, 'https://example.com/avatar.png');
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
 
@@ -160,7 +160,12 @@ void main() {
   testWidgets('forgot password sends a reset email', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(PantryApp(repository: repository));
+    await tester.pumpWidget(
+      PantryApp(
+        repository: repository,
+        pantryFactory: () => PantryProvider(storage: PantryStorage()),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Забули пароль?'));
     await tester.pumpAndSettle();
@@ -184,7 +189,12 @@ void main() {
     WidgetTester tester,
   ) async {
     repository.passwordResetErrorCode = 'operation-not-allowed';
-    await tester.pumpWidget(PantryApp(repository: repository));
+    await tester.pumpWidget(
+      PantryApp(
+        repository: repository,
+        pantryFactory: () => PantryProvider(storage: PantryStorage()),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Забули пароль?'));
     await tester.pumpAndSettle();
@@ -205,7 +215,12 @@ void main() {
     WidgetTester tester,
   ) async {
     repository.googleSignInResult = true;
-    await tester.pumpWidget(PantryApp(repository: repository));
+    await tester.pumpWidget(
+      PantryApp(
+        repository: repository,
+        pantryFactory: () => PantryProvider(storage: PantryStorage()),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Увійти через Google'));
     await tester.tap(find.text('Увійти через Google'));
@@ -221,7 +236,12 @@ void main() {
     repository.googleSignInResult = true;
     await tester.binding.setSurfaceSize(const Size(1000, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(PantryApp(repository: repository));
+    await tester.pumpWidget(
+      PantryApp(
+        repository: repository,
+        pantryFactory: () => PantryProvider(storage: PantryStorage()),
+      ),
+    );
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Увійти через Google'));
@@ -293,7 +313,12 @@ void main() {
     );
     await tester.binding.setSurfaceSize(const Size(1000, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(PantryApp(repository: repository));
+    await tester.pumpWidget(
+      PantryApp(
+        repository: repository,
+        pantryFactory: () => PantryProvider(storage: PantryStorage()),
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(find.text('Мій профіль'), findsOneWidget);
@@ -314,7 +339,12 @@ void main() {
     );
     await tester.binding.setSurfaceSize(const Size(1000, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(PantryApp(repository: repository));
+    await tester.pumpWidget(
+      PantryApp(
+        repository: repository,
+        pantryFactory: () => PantryProvider(storage: PantryStorage()),
+      ),
+    );
     await tester.pump();
 
     final avatars = find.byWidgetPredicate(
@@ -337,7 +367,12 @@ void main() {
       email: 'olena@example.com',
       password: 'secret123',
     );
-    await tester.pumpWidget(PantryApp(repository: repository));
+    await tester.pumpWidget(
+      PantryApp(
+        repository: repository,
+        pantryFactory: () => PantryProvider(storage: PantryStorage()),
+      ),
+    );
     await tester.pumpAndSettle();
     if (find.byType(AlertDialog).evaluate().isNotEmpty) {
       await tester.tap(find.text('OK'));
@@ -554,6 +589,16 @@ class _FakeAuthRepository implements AuthRepository {
 
   @override
   Future<void> signOut() async => _setCurrentUser(null);
+
+  @override
+  Future<void> requestEmailChange(String email) async {}
+
+  @override
+  Future<void> reload() async {}
+
+  @override
+  Future<void> updatePhoto(String? url) =>
+      updateProfile(displayName: currentUser!.displayName, photoUrl: url);
 
   Future<void> dispose() => _changes.close();
 }

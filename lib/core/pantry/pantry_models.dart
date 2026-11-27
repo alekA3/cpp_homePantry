@@ -1,21 +1,27 @@
+// Локальні моделі запасів та їхня JSON-серіалізація з лабораторної №5.
 class Pantry {
   const Pantry({
     required this.id,
     required this.name,
     required this.description,
     required this.createdAt,
+    this.updatedAt,
+    this.isDeleting = false,
   });
 
   final String id;
   final String name;
   final String description;
   final DateTime createdAt;
+  final DateTime? updatedAt;
+  final bool isDeleting;
 
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
     'description': description,
     'createdAt': createdAt.toIso8601String(),
+    'updatedAt': updatedAt?.toIso8601String(),
   };
 
   factory Pantry.fromJson(Map<String, Object?> json) => Pantry(
@@ -23,19 +29,36 @@ class Pantry {
     name: json['name']! as String,
     description: json['description']! as String,
     createdAt: DateTime.parse(json['createdAt']! as String),
+    updatedAt: _optionalDate(json['updatedAt']),
   );
 }
 
 class PantryCategory {
-  const PantryCategory({required this.id, required this.name});
+  const PantryCategory({
+    required this.id,
+    required this.name,
+    this.createdAt,
+    this.updatedAt,
+  });
 
   final String id;
   final String name;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
 
-  Map<String, Object?> toJson() => {'id': id, 'name': name};
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'createdAt': createdAt?.toIso8601String(),
+    'updatedAt': updatedAt?.toIso8601String(),
+  };
 
-  factory PantryCategory.fromJson(Map<String, Object?> json) =>
-      PantryCategory(id: json['id']! as String, name: json['name']! as String);
+  factory PantryCategory.fromJson(Map<String, Object?> json) => PantryCategory(
+    id: json['id']! as String,
+    name: json['name']! as String,
+    createdAt: _optionalDate(json['createdAt']),
+    updatedAt: _optionalDate(json['updatedAt']),
+  );
 }
 
 class StockItem {
@@ -52,6 +75,9 @@ class StockItem {
     required this.notes,
     required this.createdAt,
     required this.updatedAt,
+    this.photoUrl,
+    this.photoStoragePath,
+    this.shopping = false,
   });
 
   final String id;
@@ -66,22 +92,27 @@ class StockItem {
   final String notes;
   final DateTime createdAt;
   final DateTime updatedAt;
+  final String? photoUrl;
+  final String? photoStoragePath;
+  final bool shopping;
 
-  bool get isLowStock => quantity <= minimumQuantity;
+  bool get isLowStock => quantity < minimumQuantity;
 
   bool get isExpired {
     final expiration = expirationDate;
     if (expiration == null) return false;
-    return _dateOnly(expiration).isBefore(_dateOnly(DateTime.now()));
+    return daysUntilExpiration(DateTime.now())! < 0;
   }
 
   bool get isExpiringSoon {
+    final daysLeft = daysUntilExpiration(DateTime.now());
+    return daysLeft != null && daysLeft >= 0 && daysLeft <= 7;
+  }
+
+  int? daysUntilExpiration(DateTime now) {
     final expiration = expirationDate;
-    if (expiration == null || isExpired) return false;
-    final daysLeft = _dateOnly(expiration)
-        .difference(_dateOnly(DateTime.now()))
-        .inDays;
-    return daysLeft <= 7;
+    if (expiration == null) return null;
+    return _dateOnly(expiration).difference(_dateOnly(now)).inDays;
   }
 
   Map<String, Object?> toJson() => {
@@ -97,6 +128,9 @@ class StockItem {
     'notes': notes,
     'createdAt': createdAt.toIso8601String(),
     'updatedAt': updatedAt.toIso8601String(),
+    'photoUrl': photoUrl,
+    'photoStoragePath': photoStoragePath,
+    'shopping': shopping,
   };
 
   factory StockItem.fromJson(Map<String, Object?> json) => StockItem(
@@ -114,8 +148,14 @@ class StockItem {
     notes: json['notes']! as String,
     createdAt: DateTime.parse(json['createdAt']! as String),
     updatedAt: DateTime.parse(json['updatedAt']! as String),
+    photoUrl: json['photoUrl'] as String?,
+    photoStoragePath: json['photoStoragePath'] as String?,
+    shopping: json['shopping'] as bool? ?? false,
   );
 }
 
 DateTime _dateOnly(DateTime value) =>
-    DateTime(value.year, value.month, value.day);
+    DateTime.utc(value.year, value.month, value.day);
+
+DateTime? _optionalDate(Object? value) =>
+    value is String ? DateTime.tryParse(value) : null;
