@@ -1,0 +1,71 @@
+name: Flutter Web CI/CD
+
+on:
+  push:
+    branches: [development, main]
+  pull_request:
+    branches: [development, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Check and build Flutter Web (prod)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.4'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze Dart code
+        run: flutter analyze --no-pub
+
+      - name: Run Flutter tests
+        run: flutter test --no-pub
+
+      - name: Build Web with prod configuration
+        run: flutter build web --release --no-pub --dart-define-from-file=config/web/prod.json
+
+      - name: Upload Web build
+        uses: actions/upload-artifact@v7
+        with:
+          name: home-pantry-web-prod
+          path: build/web/
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy prod to Firebase Hosting
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Firebase configuration
+        uses: actions/checkout@v6
+
+      - name: Download the validated Web build
+        uses: actions/download-artifact@v8
+        with:
+          name: home-pantry-web-prod
+          path: build/web
+
+      - name: Publish to Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT_HOMEPANTRY_F22F4 }}'
+          projectId: homepantry-f22f4
+          channelId: live

@@ -26,6 +26,11 @@ part 'features/auth_screens.dart';
 part 'features/home_screen.dart';
 part 'features/profile_screen.dart';
 
+const _appName = String.fromEnvironment(
+  'APP_NAME',
+  defaultValue: 'Домашня комора',
+);
+
 Future<void> _logAnalyticsEvent(String name) async {
   if (useFirebaseEmulators ||
       Firebase.apps.isEmpty ||
@@ -94,7 +99,7 @@ class PantryApp extends StatelessWidget {
     return ChangeNotifierProvider(
       create: (_) => AuthSessionProvider(repository),
       child: MaterialApp(
-        title: 'Домашня комора',
+        title: _appName,
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           useMaterial3: true,
