@@ -1,0 +1,22 @@
+// Окремі шляхи для фото профілю та запасів, обмежені UID та MIME.
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function owner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function photo() {
+      return request.resource.size > 0 && request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp'];
+    }
+    match /users/{uid}/profile/{fileId} {
+      allow get, delete: if owner(uid);
+      allow create: if owner(uid) && photo();
+    }
+    match /users/{uid}/stock_items/{itemId}/{fileId} {
+      allow get, delete: if owner(uid);
+      allow create: if owner(uid) && photo();
+    }
+  }
+}
+
